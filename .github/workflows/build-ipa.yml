@@ -1,0 +1,120 @@
+name: build-ipa
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: app name
+        required: true
+        default: App
+      url:
+        description: web url
+        required: true
+        default: https://example.com
+      package_id:
+        description: bundle id
+        required: true
+        default: com.pakeplus.app
+      version:
+        description: version
+        required: true
+        default: 1.0.0
+
+jobs:
+  ipa:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate ios project
+        env:
+          APP_URL: ${{ inputs.url }}
+          APP_NAME: ${{ inputs.name }}
+          BUNDLE_ID: ${{ inputs.package_id }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -e
+          rm -rf proj && mkdir -p proj/Sources
+          cd proj
+          cat > Sources/AppDelegate.swift <<'SWIFT'
+          import UIKit
+          import WebKit
+
+          @main
+          class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              var web: WKWebView?
+
+              func application(_ application: UIApplication,
+                               didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let w = UIWindow(frame: UIScreen.main.bounds)
+                  let vc = UIViewController()
+                  vc.view.backgroundColor = .white
+                  let wk = WKWebView(frame: vc.view.bounds)
+                  wk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  vc.view.addSubview(wk)
+                  if let u = URL(string: "__URL__") {
+                      wk.load(URLRequest(url: u))
+                  }
+                  w.rootViewController = vc
+                  w.makeKeyAndVisible()
+                  self.web = wk
+                  self.window = w
+                  return true
+              }
+          }
+          SWIFT
+          sed -i '' "s|__URL__|$APP_URL|g" Sources/AppDelegate.swift
+          cat > project.yml <<'YAML'
+          name: WebApp
+          options:
+            bundleIdPrefix: com.example
+            deploymentTarget:
+              iOS: "14.0"
+          targets:
+            WebApp:
+              type: application
+              platform: iOS
+              sources:
+                - Sources
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: __BUNDLE__
+                  MARKETING_VERSION: __VER__
+                  CURRENT_PROJECT_VERSION: "1"
+                  INFOPLIST_KEY_CFBundleDisplayName: __NAME__
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+                  GENERATE_INFOPLIST_FILE: YES
+                  CODE_SIGNING_ALLOWED: NO
+                  CODE_SIGN_IDENTITY: ""
+                  SWIFT_VERSION: "5.0"
+                  IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+          YAML
+          sed -i '' "s|__BUNDLE__|$BUNDLE_ID|g" project.yml
+          sed -i '' "s|__VER__|$VER|g" project.yml
+          python3 -c "import os,sys;p='project.yml';s=open(p).read().replace('__NAME__',os.environ['APP_NAME']);open(p,'w').write(s)"
+          xcodegen generate
+
+      - name: Build ipa (unsigned)
+        run: |
+          set -e
+          cd proj
+          xcodebuild -project WebApp.xcodeproj -scheme WebApp -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+          APP="build/Build/Products/Release-iphoneos/WebApp.app"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry WebApp-unsigned.ipa Payload
+          ls -l WebApp-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: proj/WebApp-unsigned.ipa
