@@ -1,0 +1,159 @@
+name: build-apk
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: app name
+        required: true
+        default: App
+      url:
+        description: web url
+        required: true
+        default: https://example.com
+      package_id:
+        description: package id
+        required: true
+        default: com.pakeplus.app
+      version:
+        description: version
+        required: true
+        default: 1.0.0
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate android project
+        env:
+          APP_NAME: ${{ inputs.name }}
+          APP_URL: ${{ inputs.url }}
+          PKG: ${{ inputs.package_id }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -e
+          rm -rf proj && mkdir -p proj
+          cd proj
+          mkdir -p app/src/main/java/com/pakeplus/webview app/src/main/res/values app/src/main/res/xml
+          printf 'pluginManagement {\n  repositories { google(); mavenCentral(); gradlePluginPortal() }\n}\ndependencyResolutionManagement {\n  repositories { google(); mavenCentral() }\n}\nrootProject.name = "webapp"\ninclude ":app"\n' > settings.gradle
+          printf "plugins { id 'com.android.application' version '8.5.2' apply false }\n" > build.gradle
+          cat > app/build.gradle <<'GRADLE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.pakeplus.webview'
+              compileSdk 34
+              defaultConfig {
+                  applicationId '__PKG__'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '__VER__'
+              }
+              buildTypes {
+                  release { minifyEnabled false }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          GRADLE
+          cat > app/src/main/AndroidManifest.xml <<'MANIFEST'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <application
+                  android:label="@string/app_name"
+                  android:usesCleartextTraffic="true"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.NoTitleBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          MANIFEST
+          cat > app/src/main/java/com/pakeplus/webview/MainActivity.java <<'JAVA'
+          package com.pakeplus.webview;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.view.ViewGroup;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  web = new WebView(this);
+                  WebSettings ws = web.getSettings();
+                  ws.setJavaScriptEnabled(true);
+                  ws.setDomStorageEnabled(true);
+                  ws.setLoadWithOverviewMode(true);
+                  ws.setUseWideViewPort(true);
+                  web.setWebViewClient(new WebViewClient());
+                  web.loadUrl("__URL__");
+                  setContentView(web, new ViewGroup.LayoutParams(-1, -1));
+              }
+
+              @Override
+              public boolean onKeyDown(int keyCode, KeyEvent event) {
+                  if (keyCode == KeyEvent.KEYCODE_BACK && web != null && web.canGoBack()) {
+                      web.goBack();
+                      return true;
+                  }
+                  return super.onKeyDown(keyCode, event);
+              }
+          }
+          JAVA
+          printf '<resources><string name="app_name">__NAME__</string></resources>\n' > app/src/main/res/values/strings.xml
+          sed -i "s|__PKG__|$PKG|g" app/build.gradle
+          sed -i "s|__VER__|$VER|g" app/build.gradle
+          sed -i "s|__URL__|$APP_URL|g" app/src/main/java/com/pakeplus/webview/MainActivity.java
+          python3 - <<'PY'
+          import os
+          p = 'app/src/main/res/values/strings.xml'
+          s = open(p).read().replace('__NAME__', os.environ['APP_NAME'])
+          open(p, 'w').write(s)
+          PY
+          echo "android.useAndroidX=false" > gradle.properties
+          echo "org.gradle.jvmargs=-Xmx2048m" >> gradle.properties
+
+      - name: Build APK
+        run: |
+          cd proj
+          gradle wrapper --gradle-version 8.7
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: proj/app/build/outputs/apk/debug/*.apk
